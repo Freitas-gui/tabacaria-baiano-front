@@ -10,6 +10,11 @@ import { resolveCdnUrl } from "@/lib/cdn";
 import { extractProductImageUrls } from "@/lib/product-images";
 import { getProductPath } from "@/lib/product-slug";
 import { ProductImageFrame } from "@/components/product-image-frame";
+import {
+  getGalleryImages,
+  parseImageList,
+  PRODUCT_IMAGE_PLACEHOLDER,
+} from "@/lib/variation-images";
 
 // ---- Types ----
 type Pharmacy = {
@@ -25,6 +30,8 @@ type Variation = {
   optionId: string;
   optionName: string;
   stock?: number | null;
+  /** Photos linked to this option; null when the API sends no per-variation data. */
+  images: string[] | null;
 };
 
 type Product = {
@@ -83,6 +90,8 @@ export function ProductDetail({ slug }: { slug: string }) {
   const [selectedVariationOptionId, setSelectedVariationOptionId] = useState<
     string | null
   >(null);
+  // Photos not linked to any variation; null when the API does not send them.
+  const [generalImages, setGeneralImages] = useState<string[] | null>(null);
 
   // ---- Products from API ----
   const [products, setProducts] = useState<Product[]>([]);
@@ -188,6 +197,8 @@ export function ProductDetail({ slug }: { slug: string }) {
       });
     }
 
+    setGeneralImages(parseImageList(data.generalImages, resolveCdnUrl));
+
     if (Array.isArray(data.otherPharmacies)) {
       setOtherPharmacies(data.otherPharmacies as Pharmacy[]);
     } else {
@@ -212,6 +223,7 @@ export function ProductDetail({ slug }: { slug: string }) {
             optionId: String(item.optionId ?? ""),
             optionName: String(item.optionName ?? ""),
             stock: Number(item.stock),
+            images: parseImageList(item.images, resolveCdnUrl),
           };
         });
       setVariations(parsed);
@@ -332,15 +344,6 @@ export function ProductDetail({ slug }: { slug: string }) {
     }
   };
 
-  // Create dynamic product images array based on product data
-  const productImages = useMemo(
-    () => [
-      product.image || "/placeholder.svg?height=400&width=400",
-      ...(product.additionalImages || []),
-    ],
-    [product.image, product.additionalImages],
-  );
-
   useEffect(() => {
     window.scrollTo(0, 0);
     loadProductBySlug(slug);
@@ -349,6 +352,27 @@ export function ProductDetail({ slug }: { slug: string }) {
   const selectedVariation = variations.find(
     (v) => v.optionId === selectedVariationOptionId,
   );
+
+  // Gallery for the chosen variation: its photos + general ones, or the general
+  // gallery when the variation has no photo of its own.
+  const productImages = useMemo(
+    () =>
+      getGalleryImages({
+        allImages: [product.image, ...(product.additionalImages || [])].filter(
+          (image): image is string =>
+            Boolean(image) && image !== PRODUCT_IMAGE_PLACEHOLDER,
+        ),
+        generalImages,
+        variationImages: selectedVariation?.images ?? null,
+      }),
+    [product.image, product.additionalImages, generalImages, selectedVariation],
+  );
+  const currentImageIndex = Math.min(selectedImageIndex, productImages.length - 1);
+
+  const handleSelectVariation = (optionId: string) => {
+    setSelectedVariationOptionId(optionId);
+    setSelectedImageIndex(0);
+  };
 
   const handleAddToCart = () => {
     const availableStock =
@@ -379,7 +403,7 @@ export function ProductDetail({ slug }: { slug: string }) {
       id: `${product.id}-${Date.now()}`,
       name: product.name,
       price: product.price ?? "",
-      image: product.image || "/placeholder.svg?height=400&width=400",
+      image: productImages[0] || PRODUCT_IMAGE_PLACEHOLDER,
       slug: product.slug || null,
       pharmacyProductId: product.pharmacyProductId || null,
       pharmacyName: currentPharmacy?.name || null,
@@ -419,7 +443,7 @@ export function ProductDetail({ slug }: { slug: string }) {
       id: `${product.id}-${Date.now()}`,
       name: product.name,
       price: product.price ?? "",
-      image: product.image || "/placeholder.svg?height=400&width=400",
+      image: productImages[0] || PRODUCT_IMAGE_PLACEHOLDER,
       slug: product.slug || null,
       pharmacyProductId: product.pharmacyProductId || null,
       pharmacyName: currentPharmacy?.name || null,
@@ -435,15 +459,17 @@ export function ProductDetail({ slug }: { slug: string }) {
   const isDragging = useRef(false);
 
   const goToPrevImage = useCallback(() => {
-    setSelectedImageIndex((prev) =>
-      prev === 0 ? productImages.length - 1 : prev - 1,
-    );
+    setSelectedImageIndex((prev) => {
+      const current = Math.min(prev, productImages.length - 1);
+      return current === 0 ? productImages.length - 1 : current - 1;
+    });
   }, [productImages.length]);
 
   const goToNextImage = useCallback(() => {
-    setSelectedImageIndex((prev) =>
-      prev === productImages.length - 1 ? 0 : prev + 1,
-    );
+    setSelectedImageIndex((prev) => {
+      const current = Math.min(prev, productImages.length - 1);
+      return current >= productImages.length - 1 ? 0 : current + 1;
+    });
   }, [productImages.length]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -534,7 +560,7 @@ export function ProductDetail({ slug }: { slug: string }) {
                 variant="thumb"
                 onClick={() => setSelectedImageIndex(index)}
                 frameClassName={
-                  selectedImageIndex === index
+                  currentImageIndex === index
                     ? "border-theme-accent ring-2 ring-theme-accent"
                     : "hover:border-theme-accent"
                 }
@@ -554,7 +580,7 @@ export function ProductDetail({ slug }: { slug: string }) {
                 variant="thumb-mobile"
                 onClick={() => setSelectedImageIndex(index)}
                 frameClassName={
-                  selectedImageIndex === index
+                  currentImageIndex === index
                     ? "border-theme-accent ring-2 ring-theme-accent"
                     : "hover:border-theme-accent"
                 }
@@ -579,7 +605,7 @@ export function ProductDetail({ slug }: { slug: string }) {
             }}
           >
             <ProductImageFrame
-              src={productImages[selectedImageIndex] || "/placeholder.svg"}
+              src={productImages[currentImageIndex] || "/placeholder.svg"}
               alt={product.name}
               variant="main"
               priority
@@ -609,7 +635,7 @@ export function ProductDetail({ slug }: { slug: string }) {
                       onClick={() => setSelectedImageIndex(i)}
                       aria-label={`Ir para imagem ${i + 1}`}
                       className={`rounded-full transition-all duration-200 ${
-                        i === selectedImageIndex
+                        i === currentImageIndex
                           ? "w-4 h-2 bg-gray-700"
                           : "w-2 h-2 bg-gray-400/70 hover:bg-gray-500"
                       }`}
@@ -676,7 +702,8 @@ export function ProductDetail({ slug }: { slug: string }) {
                   {variations.map((v) => (
                     <button
                       key={v.optionId}
-                      onClick={() => setSelectedVariationOptionId(v.optionId)}
+                      onClick={() => handleSelectVariation(v.optionId)}
+                      aria-pressed={selectedVariationOptionId === v.optionId}
                       className={`px-3 py-1.5 text-xs sm:text-sm rounded-full border transition-all duration-150 ${
                         selectedVariationOptionId === v.optionId
                           ? "border-theme-accent bg-theme-accent text-white font-semibold"
